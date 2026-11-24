@@ -161,11 +161,13 @@
       </div>
     </div>
 
-    <div class="card-3d" style="border-top-color: var(--marrom-claro);">
-      <div class="d-flex justify-content-between align-items-center mb-4">
+   <div class="d-flex justify-content-between align-items-center mb-4 gap-3 flex-wrap">
           <h5 class="mb-0 text-dark"><i class="fas fa-users text-primary"></i> Base de Alunos e Boletins</h5>
-          <div class="w-50">
+          <div class="d-flex gap-2 align-items-center flex-grow-1 justify-content-end" style="max-width: 650px;">
               <input type="text" id="buscaAluno" class="form-control bg-light border-secondary" placeholder="🔍 Buscar por nome ou matrícula..." onkeyup="filtrarAlunosGestao()">
+              <button class="btn btn-outline-primary text-nowrap shadow-sm" onclick="recalcularTodasAsNotas()" title="Reavalia todas as atividades concluídas com o novo robô de correção sem apagar nenhuma resposta">
+                  <i class="fas fa-calculator"></i> Recalcular Notas
+              </button>
           </div>
       </div>
       
@@ -549,7 +551,7 @@
     // =========================================================================
     // COLE AQUI A NOVA URL DE IMPLANTAÇÃO DO SEU GOOGLE APPS SCRIPT
     // =========================================================================
-    const URL_API_GOOGLE = "https://script.google.com/macros/s/AKfycbzZgOFub_CByC4jEBll-TDTdDl-7ug6qzMRLlVHG78ykEKv6NH8qbuCPPLS5fULDBVl/exec";
+    const URL_API_GOOGLE = "https://script.google.com/macros/s/AKfycbz-4f_FdWBkWOOvbavYotT2-uI2p5K-E5yFLNutpb9SOmdBXpUEAoQ8WoFO5X4a7i9W/exec";
     
     const colaboradores = { "08041994": "Davi Felício", "031792": "Wesley Luiz", "300820092795": "Daniel", "06082007": "Lorena" };
     let usuarioAtual = "";
@@ -1081,12 +1083,44 @@
       fetch(URL_API_GOOGLE, {
         method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify({ api: 'liberarAtividade', matricula: matricula, idCaderno: idCad, prazo: prazo, resetar: resetar, tempoMaximo: tempoMax, statusInicial: 'Bloqueada' })
-      }).then(res => res.json()).then(r => {
+}).then(res => res.json()).then(r => {
         if(r.sucesso) {
             Swal.fire('Atribuída!', 'A prova foi vinculada ao aluno, mas está Bloqueada. Libere-a no Controle de Acesso.', 'success');
             window.meuModalLiberar.hide();
             abrirFichaAluno(matriculaFichaAtual); // Atualiza a ficha para mostrar a nova prova
         } else { Swal.fire('Ops!', r.msg, 'info'); }
+      });
+    }
+
+    function recalcularTodasAsNotas() {
+      Swal.fire({
+        title: 'Recalcular notas concluídas?',
+        text: 'O sistema vai reavaliar todas as atividades já finalizadas usando o novo robô de correção. Nenhuma resposta dos alunos será apagada ou alterada.',
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonColor: '#F97316',
+        cancelButtonColor: '#6c757d',
+        confirmButtonText: 'Sim, recalcular agora',
+        cancelButtonText: 'Cancelar'
+      }).then((result) => {
+        if (result.isConfirmed) {
+          Swal.fire({ title: 'Recalculando boletins...', text: 'Aguarde alguns segundos.', allowOutsideClick: false, didOpen: () => Swal.showLoading() });
+
+          fetch(URL_API_GOOGLE, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ api: 'recalcularNotas' })
+          })
+          .then(res => res.json())
+          .then(r => {
+            if (r.sucesso) {
+              Swal.fire('Concluído!', r.msg, 'success');
+            } else {
+              Swal.fire('Erro', r.erro || 'Não foi possível recalcular.', 'error');
+            }
+          })
+          .catch(() => Swal.fire('Erro', 'Falha na comunicação com o servidor.', 'error'));
+        }
       });
     }
 
@@ -1735,6 +1769,103 @@ function visualizarRevisar() {
       window.scrollTo({top: 0, behavior: 'smooth'});
     }
 
+function normalizarTextoLMS(texto) {
+      return String(texto || "")
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9\s]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
+    function extrairRadicalLMS(palavra) {
+      if (palavra.length <= 4) return palavra;
+      return palavra.replace(/(amento|imento|mente|encia|ancia|acoes|icoes|acao|icao|ador|adora|adores|ivo|iva|ivos|ivas|ando|endo|indo|ado|ada|ados|adas|ar|er|ir|oes|aes|ais|eis|ois|is|es|s)$/, "");
+    }
+
+    function distanciaLevenshteinLMS(a, b) {
+      let m = a.length, n = b.length;
+      if (Math.abs(m - n) > 2) return 99;
+      let dp = [];
+      for (let i = 0; i <= m; i++) dp[i] = [i];
+      for (let j = 0; j <= n; j++) dp[0][j] = j;
+      for (let i = 1; i <= m; i++) {
+        for (let j = 1; j <= n; j++) {
+          let custo = a[i - 1] === b[j - 1] ? 0 : 1;
+          dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + custo);
+        }
+      }
+      return dp[m][n];
+    }
+
+    function palavraBateLMS(alvo, palAluno) {
+      if (!alvo || !palAluno) return false;
+      if (alvo === palAluno) return true;
+      if (alvo.length >= 5 && palAluno.includes(alvo)) return true;
+
+      let radAlvo = extrairRadicalLMS(alvo);
+      let radAluno = extrairRadicalLMS(palAluno);
+      if (radAlvo.length >= 4 && radAluno.length >= 4) {
+        if (radAlvo === radAluno) return true;
+        if (radAlvo.length >= 5 && (radAluno.startsWith(radAlvo) || radAlvo.startsWith(radAluno)) && Math.abs(radAlvo.length - radAluno.length) <= 2) {
+          return true;
+        }
+      }
+
+      if (alvo.length >= 5 && palAluno.length >= 5) {
+        let tol = alvo.length >= 8 ? 2 : 1;
+        if (distanciaLevenshteinLMS(alvo, palAluno) <= tol) return true;
+      }
+
+      return false;
+    }
+
+    function sinonimoBateLMS(sinonimo, textoAlunoNorm, palavrasAluno) {
+      let sinNorm = normalizarTextoLMS(sinonimo);
+      if (!sinNorm) return false;
+      if (textoAlunoNorm.includes(sinNorm)) return true;
+
+      const stopwords = {a:1,o:1,as:1,os:1,de:1,da:1,do:1,das:1,dos:1,e:1,em:1,no:1,na:1,nos:1,nas:1,um:1,uma:1,uns:1,umas:1,para:1,por:1,com:1,sem:1,que:1,se:1,ou:1,ao:1,aos:1,pelo:1,pela:1,pelos:1,pelas:1,seu:1,sua:1,seus:1,suas:1,como:1,mais:1,mas:1};
+      let todasPalavras = sinNorm.split(" ").filter(w => w.length > 0);
+      let palavrasUteis = todasPalavras.filter(w => !stopwords[w] && w.length > 1);
+      if (palavrasUteis.length === 0) palavrasUteis = todasPalavras;
+
+      let acertos = 0;
+      palavrasUteis.forEach(alvo => {
+        if (palavrasAluno.some(p => palavraBateLMS(alvo, p))) acertos++;
+      });
+
+      if (palavrasUteis.length === 1) return acertos === 1;
+      if (palavrasUteis.length === 2) return acertos === 2;
+      return acertos >= Math.ceil(palavrasUteis.length * 0.6);
+    }
+
+    function calcularPctSubjetivaLMS(respAluno, criterios, respostaModelo) {
+      let textoAlunoNorm = normalizarTextoLMS(respAluno);
+      if (!textoAlunoNorm) return 0;
+
+      let fonteCriterios = (criterios && String(criterios).trim() !== "") ? criterios : (respostaModelo || "");
+      let gruposChaves = String(fonteCriterios)
+        .split(/[,;\n]+/)
+        .map(g => g.trim())
+        .filter(g => g.length > 0);
+
+      if (gruposChaves.length === 0) return 0;
+
+      let palavrasAluno = textoAlunoNorm.split(" ").filter(w => w.length > 0);
+      let encontradas = 0;
+
+      gruposChaves.forEach(grupo => {
+        let sinonimos = grupo.split("/");
+        if (sinonimos.some(s => sinonimoBateLMS(s, textoAlunoNorm, palavrasAluno))) {
+          encontradas++;
+        }
+      });
+
+      return encontradas / gruposChaves.length;
+    }
+
 function finalizarTeste() {
       alternarTela('telaRelatorioTeste');
       document.getElementById('painelFimSimulado').classList.remove('escondido');
@@ -1753,18 +1884,7 @@ function finalizarTeste() {
         let acertouQuestao = 0; // Vai receber apenas 1 (Acerto) ou 0 (Erro)
 
         if(["dissertativa", "estudo_caso", "resposta_curta"].includes(q.tipo)) {
-          let criterios = q.criterios || q.resposta || ""; 
-          let gruposChaves = criterios.split(/[,;]+/).map(g => g.trim().toLowerCase()).filter(g => g.length > 0);
-          let respAlunoMin = respAluno.toLowerCase();
-          let encontradas = 0;
-          
-          gruposChaves.forEach(grupo => {
-            let sinomimos = grupo.split('/').map(s => s.trim());
-            let achouNesteGrupo = sinomimos.some(s => respAlunoMin.includes(s));
-            if(achouNesteGrupo) encontradas++;
-          });
-          
-          let percentualItem = gruposChaves.length > 0 ? (encontradas / gruposChaves.length) : 0;
+          let percentualItem = calcularPctSubjetivaLMS(respAluno, q.criterios, q.resposta);
           
           // Se encontrou mais de 50% das palavras chave, conta como 1 Acerto.
           if (percentualItem >= 0.5) { 
@@ -1778,8 +1898,8 @@ function finalizarTeste() {
              if(mapRetro[respEsperadaParaExibir]) respEsperadaParaExibir = mapRetro[respEsperadaParaExibir];
           }
 
-          let aLimpo = respAluno.replace(/\s/g, '').toLowerCase(); 
-          let gLimpo = respEsperadaParaExibir.replace(/\s/g, '').toLowerCase();
+          let aLimpo = normalizarTextoLMS(respAluno).replace(/\s/g, '');
+          let gLimpo = normalizarTextoLMS(respEsperadaParaExibir).replace(/\s/g, '');
           
           if(aLimpo === gLimpo && aLimpo !== "") { 
             status = "Exato (Acerto)"; corStatusHex = "var(--sucesso)"; icone = "<i class='fas fa-check-circle text-white'></i>"; acertouQuestao = 1; 
